@@ -3,13 +3,19 @@ package com.duwebs.jagah;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.View;
 import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -26,7 +32,9 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -43,6 +51,21 @@ public class MainActivity extends AppCompatActivity {
     private String pendingGeoOrigin;
     private GeolocationPermissions.Callback pendingGeoCallback;
     private PermissionRequest pendingWebPermissionRequest;
+
+    private long pendingDownloadId = -1;
+    private String pendingApkName = null;
+
+    private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+            if (id != pendingDownloadId) return;
+            pendingDownloadId = -1;
+            if (pendingApkName != null) {
+                installDownloadedApk(pendingApkName);
+            }
+        }
+    };
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -63,9 +86,7 @@ public class MainActivity extends AppCompatActivity {
                         if (data.getClipData() != null) {
                             int count = data.getClipData().getItemCount();
                             uris = new Uri[count];
-                            for (int i = 0; i < count; i++) {
-                                uris[i] = data.getClipData().getItemAt(i).getUri();
-                            }
+                            for (int i = 0; i < count; i++) uris[i] = data.getClipData().getItemAt(i).getUri();
                         } else if (data.getData() != null) {
                             uris = new Uri[]{data.getData()};
                         }
@@ -88,7 +109,9 @@ public class MainActivity extends AppCompatActivity {
         s.setUseWideViewPort(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " JagahApp/1.0.2");
+        s.setUserAgentString(s.getUserAgentString() + " JagahApp/1.0.3");
+
+        webView.addJavascriptInterface(new UpdateBridge(), "JagahAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -98,10 +121,7 @@ public class MainActivity extends AppCompatActivity {
                 if (host != null && (host.endsWith("github.io") || host.endsWith("githubusercontent.com"))) {
                     return false;
                 }
-                // open external links
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                } catch (Exception ignored) {}
+                try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
                 return true;
             }
         });
@@ -136,12 +156,8 @@ public class MainActivity extends AppCompatActivity {
                         }
                     }
                     if (wantsCamera) {
-                        if (hasCameraPermission()) {
-                            request.grant(request.getResources());
-                        } else {
-                            pendingWebPermissionRequest = request;
-                            requestAppPermissions();
-                        }
+                        if (hasCameraPermission()) request.grant(request.getResources());
+                        else { pendingWebPermissionRequest = request; requestAppPermissions(); }
                     } else {
                         request.grant(request.getResources());
                     }
@@ -149,24 +165,16 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @Override
-            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback,
-                                             FileChooserParams fileChooserParams) {
-                if (MainActivity.this.filePathCallback != null) {
-                    MainActivity.this.filePathCallback.onReceiveValue(null);
-                }
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (MainActivity.this.filePathCallback != null) MainActivity.this.filePathCallback.onReceiveValue(null);
                 MainActivity.this.filePathCallback = filePathCallback;
-                Intent intent = fileChooserParams.createIntent();
-                try {
-                    fileChooserLauncher.launch(intent);
-                } catch (Exception e) {
-                    MainActivity.this.filePathCallback = null;
-                    Toast.makeText(MainActivity.this, "Cannot open file chooser", Toast.LENGTH_SHORT).show();
-                    return false;
-                }
+                try { fileChooserLauncher.launch(fileChooserParams.createIntent()); }
+                catch (Exception e) { MainActivity.this.filePathCallback = null; Toast.makeText(MainActivity.this, "Cannot open file chooser", Toast.LENGTH_SHORT).show(); return false; }
                 return true;
             }
         });
 
+        registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_EXPORTED);
         requestAppPermissions();
         webView.loadUrl(APP_URL);
     }
@@ -175,21 +183,14 @@ public class MainActivity extends AppCompatActivity {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
-
     private boolean hasCameraPermission() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
     }
-
     private void requestAppPermissions() {
         List<String> needed = new ArrayList<>();
         if (!hasCameraPermission()) needed.add(Manifest.permission.CAMERA);
-        if (!hasLocationPermission()) {
-            needed.add(Manifest.permission.ACCESS_FINE_LOCATION);
-            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION);
-        }
-        if (!needed.isEmpty()) {
-            ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_PERMS);
-        }
+        if (!hasLocationPermission()) { needed.add(Manifest.permission.ACCESS_FINE_LOCATION); needed.add(Manifest.permission.ACCESS_COARSE_LOCATION); }
+        if (!needed.isEmpty()) ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_PERMS);
     }
 
     @Override
@@ -199,26 +200,71 @@ public class MainActivity extends AppCompatActivity {
             if (pendingGeoCallback != null && pendingGeoOrigin != null) {
                 boolean granted = hasLocationPermission();
                 pendingGeoCallback.invoke(pendingGeoOrigin, granted, false);
-                pendingGeoCallback = null;
-                pendingGeoOrigin = null;
+                pendingGeoCallback = null; pendingGeoOrigin = null;
             }
             if (pendingWebPermissionRequest != null) {
-                if (hasCameraPermission()) {
-                    pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
-                } else {
-                    pendingWebPermissionRequest.deny();
-                }
+                if (hasCameraPermission()) pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
+                else pendingWebPermissionRequest.deny();
                 pendingWebPermissionRequest = null;
             }
         }
     }
 
+    class UpdateBridge {
+        @JavascriptInterface
+        public String getAppVersion() { return "1.0.3"; }
+
+        @JavascriptInterface
+        public void downloadAndInstall(String url) {
+            runOnUiThread(() -> startApkDownload(url));
+        }
+    }
+
+    private void startApkDownload(String url) {
+        try {
+            String fileName = "Jagah-update.apk";
+            File old = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName);
+            if (old.exists()) old.delete();
+
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            req.setTitle("Jagah update");
+            req.setDescription("Downloading update...");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            req.setMimeType("application/vnd.android.package-archive");
+
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            pendingApkName = fileName;
+            pendingDownloadId = dm.enqueue(req);
+            Toast.makeText(this, "Update download ho raha hai...", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "Update download fail: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void installDownloadedApk(String fileName) {
+        try {
+            File file = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName);
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Install open fail: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
+    }
+
     @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        if (webView.canGoBack()) webView.goBack();
+        else super.onBackPressed();
     }
 }

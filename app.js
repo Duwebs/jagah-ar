@@ -86,8 +86,8 @@ const AG = window.AntiGem || (() => {
     reload(){ location.reload(); }
   };
 })();
-const APP_VERSION = '1.0.2';
-const APP_VERSION_CODE = 1000002;
+const APP_VERSION = '1.0.3';
+const APP_VERSION_CODE = 1000003;
 const RELEASES_URL = 'https://github.com/Duwebs/jagah-ar/releases';
 const UPDATE_MANIFEST_URL = 'https://gist.githubusercontent.com/Duwebs/b9f8a40fb364a3d98a509ea89f1bee46/raw/jagah-version.json';
 
@@ -941,14 +941,25 @@ async function checkUpdate(manual = true) {
     const remoteCode = typeof m.version_code === 'number' ? m.version_code : parseVersionCode(m.version);
     const remoteVersion = m.version || String(remoteCode);
     const url = m.url || RELEASES_URL;
+    const apkUrl = m.apk_url || null;
     if (remoteCode > APP_VERSION_CODE) {
       const ok = await AG.ui.confirm({
         title: 'Update available',
-        message: `Naya version v${remoteVersion} mil gaya hai (aapke paas v${APP_VERSION}). Abhi download page kholun?`,
+        message: `Naya version v${remoteVersion} mil gaya hai (aapke paas v${APP_VERSION}). Abhi update install karein?`,
         ok: 'Update',
         cancel: 'Baad me'
       });
-      if (ok) await AG.device.openUrl(url);
+      if (ok) {
+        if (window.JagahAndroid && apkUrl) {
+          AG.ui.toast('APK download shuru ho raha hai...');
+          window.JagahAndroid.downloadAndInstall(apkUrl);
+        } else if (window.JagahAndroid && url) {
+          // fallback: open release page only if no direct apk url
+          await AG.device.openUrl(apkUrl || url);
+        } else {
+          await AG.device.openUrl(apkUrl || url);
+        }
+      }
       return { update: true, remoteVersion };
     } else {
       if (manual) AG.ui.toast(`Aap latest version par ho (v${APP_VERSION}).`);
@@ -957,8 +968,7 @@ async function checkUpdate(manual = true) {
   } catch (e) {
     console.warn('update check failed', e);
     if (manual) {
-      AG.ui.toast('Auto-check fail hua, releases page khol raha hoon.');
-      try { await AG.device.openUrl(RELEASES_URL); } catch {}
+      AG.ui.toast('Update check fail hua. Internet check karo.');
     }
     return { error: String(e) };
   }
