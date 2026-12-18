@@ -13,6 +13,9 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,11 +31,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Bubblewrap
         run: npm install -g @bubblewrap/cli
+
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
       - name: Create signing keystore (if missing)
         run: |
@@ -45,17 +48,12 @@ jobs:
               -dname "CN=Jagah, OU=App, O=Duwebs, L=India, S=HR, C=IN"
           fi
 
-      - name: Init / Update TWA project
-        run: |
-          # Bubblewrap expects JDK + Android SDK; generate/update android project from twa-manifest.json
-          bubblewrap update --manifest ./twa-manifest.json --skipVersionUpgrade || bubblewrap init --manifest ./twa-manifest.json --directory ./twa-build || true
-
       - name: Build APK
         env:
           BUBBLEWRAP_KEYSTORE_PASSWORD: jagah123
           BUBBLEWRAP_KEY_PASSWORD: jagah123
         run: |
-          yes "" | bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || true
+          bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || true
           echo "=== APK files ==="
           find . -type f -name "*.apk" || true
 
@@ -67,13 +65,3 @@ jobs:
             *.apk
             **/*.apk
           if-no-files-found: warn
-
-      - name: Attach APK to latest release (if release exists)
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            *.apk
-            **/*.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
