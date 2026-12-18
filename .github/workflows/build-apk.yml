@@ -1,27 +1,19 @@
-name: Build Android APK (TWA)
+name: Build Android APK
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'twa-manifest.json'
+      - 'android-app/**'
       - '.github/workflows/build-apk.yml'
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -29,48 +21,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Bubblewrap
-        run: npm install -g @bubblewrap/cli
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Prepare Android SDK for Bubblewrap
-        run: |
-          echo "SDK=$ANDROID_HOME"
-          ls "$ANDROID_HOME" || true
-          ls "$ANDROID_HOME/cmdline-tools" || true
-          mkdir -p "$HOME/.bubblewrap"
-          # Bubblewrap expects commandlinetools; ensure path exists
-          SDK="$ANDROID_HOME"
-          cat > "$HOME/.bubblewrap/config.json" << JSON
-          {"jdkPath":"$JAVA_HOME","androidSdkPath":"$SDK"}
-          JSON
-          cat "$HOME/.bubblewrap/config.json"
-          # ensure build-tools/platform-tools exist
-          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$SDK" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || true
+      - name: Build debug APK
+        working-directory: android-app
+        run: gradle assembleDebug
 
-      - name: Create signing keystore (if missing)
-        run: |
-          if [ ! -f android.keystore ]; then
-            keytool -genkeypair -v \
-              -alias jagah -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass jagah123 -keypass jagah123 \
-              -keystore android.keystore \
-              -dname "CN=Jagah, OU=App, O=Duwebs, L=India, S=HR, C=IN"
-          fi
-
-      - name: Build APK
-        env:
-          BUBBLEWRAP_KEYSTORE_PASSWORD: jagah123
-          BUBBLEWRAP_KEY_PASSWORD: jagah123
-        run: |
-          printf 'n\nn\nn\nn\nn\nn\nn\n' | bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || echo "BUBBLEWRAP_FAILED"
-          echo "=== APK files ==="
-          find . -type f -name "*.apk" -not -path "*/intermediates/*" || true
+      - name: Find APK
+        run: find android-app -type f -name "*.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Jagah-APK
-          path: |
-            *.apk
-            **/*.apk
-          if-no-files-found: warn
+          path: android-app/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
