@@ -86,8 +86,8 @@ const AG = window.AntiGem || (() => {
     reload(){ location.reload(); }
   };
 })();
-const APP_VERSION = '1.0.1';
-const APP_VERSION_CODE = 1000001;
+const APP_VERSION = '1.0.2';
+const APP_VERSION_CODE = 1000002;
 const RELEASES_URL = 'https://github.com/Duwebs/jagah-ar/releases';
 const UPDATE_MANIFEST_URL = 'https://gist.githubusercontent.com/Duwebs/b9f8a40fb364a3d98a509ea89f1bee46/raw/jagah-version.json';
 
@@ -132,6 +132,7 @@ function showPage(name) {
   ['ar', 'drop', 'pins'].forEach(p => {
     $('page-' + p).classList.toggle('screen-hidden', p !== name);
   });
+  document.querySelectorAll('.bnav-btn').forEach(btn => btn.classList.toggle('active', btn.dataset.page === name));
   if (name === 'ar') { startArCamera(); renderAr(); }
   else { stopArCamera(); }
   if (name === 'drop') { startDropCamera(); syncMap(); }
@@ -155,52 +156,78 @@ function uid() {
 }
 
 // ---------- location ----------
-function getBrowserLocation(timeoutMs = 10000) {
+let geoWatchId = null;
+let bestAccuracy = Infinity;
+
+function applyLocation(lat, lng, accuracy, source, labelExtra='') {
+  myLat = lat; myLng = lng; myLocSource = source;
+  if (typeof accuracy === 'number') bestAccuracy = Math.min(bestAccuracy, accuracy);
+  const acc = (typeof accuracy === 'number') ? `±${Math.round(accuracy)}m` : '';
+  const label = source === 'GPS' ? `GPS ${acc}`.trim() : (labelExtra || source);
+  locStatus.textContent = label + (source !== 'GPS' ? ' (GPS nahi mila)' : '');
+  const accEl = $('loc-accuracy'); if (accEl) accEl.textContent = label;
+  mapLat = myLat; mapLng = myLng;
+  syncMap(); renderAr();
+}
+
+function startGpsWatch() {
+  if (!('geolocation' in navigator)) return;
+  if (geoWatchId != null) { try { navigator.geolocation.clearWatch(geoWatchId); } catch {} }
+  geoWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const acc = pos.coords.accuracy;
+      // accept if first fix or better accuracy (or within reasonable range)
+      if (myLocSource !== 'GPS' || typeof acc !== 'number' || acc <= bestAccuracy + 20) {
+        applyLocation(pos.coords.latitude, pos.coords.longitude, acc, 'GPS');
+      }
+    },
+    (err) => {
+      console.warn('GPS watch error', err);
+      const accEl = $('loc-accuracy');
+      if (myLocSource !== 'GPS') {
+        locStatus.textContent = 'GPS nahi mila (permission/on karo). IP approx try kar raha hoon...';
+        if (accEl) accEl.textContent = 'GPS unavailable';
+      }
+    },
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 2000 }
+  );
+}
+
+function getBrowserLocation(timeoutMs = 12000) {
   return new Promise((resolve) => {
     if (!('geolocation' in navigator)) return resolve(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: pos.coords.accuracy,
-        source: 'GPS'
-      }),
-      () => resolve(null),
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 5000 }
+      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy, source: 'GPS' }),
+      (err) => { console.warn('getCurrentPosition failed', err); resolve(null); },
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
     );
   });
 }
 
 async function getApproxLocation(silent) {
-  if (!silent) locStatus.textContent = 'location le rahe hain…';
+  if (!silent) locStatus.textContent = 'GPS location le rahe hain…';
 
-  // 1) Real GPS first (works in browser/PWA)
+  // 1) Real GPS first
   try {
-    const gps = await getBrowserLocation(9000);
+    const gps = await getBrowserLocation(12000);
     if (gps && typeof gps.lat === 'number') {
-      myLat = gps.lat; myLng = gps.lng; myLocSource = 'GPS';
-      const acc = gps.accuracy ? `±${Math.round(gps.accuracy)}m` : '';
-      locStatus.textContent = `GPS location ${acc}`.trim();
-      $('loc-accuracy').textContent = `GPS ${acc}`.trim();
-      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
-      mapLat = myLat; mapLng = myLng;
-      syncMap(); renderAr();
+      applyLocation(gps.lat, gps.lng, gps.accuracy, 'GPS');
+      startGpsWatch();
       return true;
     }
   } catch (e) { console.warn('GPS failed', e); }
 
-  // 2) IP-based fallback
+  // start watch anyway (may succeed later)
+  startGpsWatch();
+
+  // 2) IP fallback only if no GPS
   try {
     const r = await fetch('https://ipwho.is/?fields=success,latitude,longitude,city,region,country,ip');
     const j = await r.json();
     if (j && j.success && typeof j.latitude === 'number') {
-      myLat = j.latitude; myLng = j.longitude; myLocSource = 'IP approx';
       const place = [j.city, j.region].filter(Boolean).join(', ');
-      locStatus.textContent = `${place || 'Approx'} (IP based, approx)`;
-      $('loc-accuracy').textContent = place ? `Approx: ${place}` : 'Approx location';
-      mapLat = myLat; mapLng = myLng;
-      syncMap(); renderAr();
-      return true;
+      if (myLocSource !== 'GPS') applyLocation(j.latitude, j.longitude, null, 'IP approx', place ? `Approx: ${place}` : 'Approx location');
+      return myLocSource === 'GPS';
     }
   } catch (e) { console.warn('IP location failed', e); }
 
@@ -208,21 +235,18 @@ async function getApproxLocation(silent) {
     const r = await fetch('https://ipapi.co/json/');
     const j = await r.json();
     if (j && typeof j.latitude === 'number') {
-      myLat = j.latitude; myLng = j.longitude; myLocSource = 'IP approx';
       const place = [j.city, j.region].filter(Boolean).join(', ');
-      locStatus.textContent = `${place || 'Approx'} (IP based)`;
-      $('loc-accuracy').textContent = place ? `Approx: ${place}` : '';
-      mapLat = myLat; mapLng = myLng;
-      syncMap(); renderAr();
-      return true;
+      if (myLocSource !== 'GPS') applyLocation(j.latitude, j.longitude, null, 'IP approx', place ? `Approx: ${place}` : 'Approx location');
+      return myLocSource === 'GPS';
     }
   } catch (e) { console.warn('ipapi fallback failed', e); }
 
-  // fallback to last/manual location
-  myLat = mapLat; myLng = mapLng; myLocSource = 'manual';
-  locStatus.textContent = 'Location nahi mili. Location permission allow karo ya refresh karo.';
-  $('loc-accuracy').textContent = 'Manual/default location';
-  syncMap(); renderAr();
+  if (myLocSource !== 'GPS') {
+    myLat = mapLat; myLng = mapLng; myLocSource = myLocSource || 'manual';
+    locStatus.textContent = 'Exact GPS nahi mila. Location/GPS on karo aur Refresh dabao.';
+    const accEl = $('loc-accuracy'); if (accEl) accEl.textContent = 'GPS unavailable';
+    syncMap(); renderAr();
+  }
   return false;
 }
 
@@ -430,49 +454,52 @@ function renderAr() {
 function drawPinCard(v, w, h, fov) {
   const { pin, dist, diff } = v;
   const x = (0.5 + (diff / fov)) * w;
-  // vertical position: slightly above center, closer pins a bit lower
-  const yBase = h * 0.48;
-  const y = yBase - Math.min(dist, 500) / 500 * 30;
+  const bob = Math.sin(Date.now()/700 + (pin.lat*1000)) * 6;
+  const yBase = h * 0.46;
+  const y = yBase - Math.min(dist, 500) / 500 * 30 + bob;
 
-  // size by distance
-  const maxW = w * 0.42;
-  const minW = w * 0.22;
-  const t = Math.max(0, Math.min(1, 1 - (dist / 300))); // 0m->1, 300m+->0
+  const maxW = w * 0.44;
+  const minW = w * 0.24;
+  const t = Math.max(0, Math.min(1, 1 - (dist / 300)));
   const cardW = minW + (maxW - minW) * t;
-  const cardH = cardW * 1.18;
+  const cardH = cardW * 1.22;
   const imgH = cardH * 0.72;
-  const r = 10;
+  const r = 14;
 
   ctx.save();
   ctx.translate(x, y);
 
-  // shadow
-  ctx.shadowColor = 'rgba(0,0,0,0.35)';
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 6;
-
-  // card bg
-  roundRect(ctx, -cardW/2, -cardH/2, cardW, cardH, r);
-  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  // glow
+  ctx.shadowColor = 'rgba(124,255,203,0.35)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 0;
+  roundRect(ctx, -cardW/2-2, -cardH/2-2, cardW+4, cardH+4, r+2);
+  ctx.fillStyle = 'rgba(124,255,203,0.08)';
   ctx.fill();
 
+  // card
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 20;
+  ctx.shadowOffsetY = 8;
+  roundRect(ctx, -cardW/2, -cardH/2, cardW, cardH, r);
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.fill();
   ctx.shadowColor = 'transparent';
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.lineWidth = 2;
   ctx.stroke();
 
   // image
   const img = getPinImage(pin);
-  const pad = 5;
+  const pad = 6;
   const ix = -cardW/2 + pad;
   const iy = -cardH/2 + pad;
   const iw = cardW - pad*2;
   const ih = imgH - pad;
   ctx.save();
-  roundRect(ctx, ix, iy, iw, ih, r-4);
+  roundRect(ctx, ix, iy, iw, ih, r-6);
   ctx.clip();
   if (img.complete && img.naturalWidth) {
-    // cover
     const scale = Math.max(iw / img.naturalWidth, ih / img.naturalHeight);
     const sw = img.naturalWidth * scale;
     const sh = img.naturalHeight * scale;
@@ -480,35 +507,40 @@ function drawPinCard(v, w, h, fov) {
   } else {
     ctx.fillStyle = '#d7e2dc';
     ctx.fillRect(ix, iy, iw, ih);
-    ctx.fillStyle = '#6a7';
-    ctx.font = '12px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('photo', 0, iy + ih/2 + 4);
   }
   ctx.restore();
 
   // label
-  ctx.fillStyle = '#18322b';
+  ctx.fillStyle = '#17312b';
   ctx.font = 'bold ' + Math.max(10, cardW*0.085) + 'px sans-serif';
   ctx.textAlign = 'center';
   const label = (pin.note && pin.note.trim()) ? pin.note.trim() : 'Pinned photo';
-  ctx.fillText(truncate(label, 18), 0, -cardH/2 + imgH + 14);
+  ctx.fillText(truncate(label, 18), 0, -cardH/2 + imgH + 16);
 
-  ctx.fillStyle = '#567';
+  // distance pill
+  const distText = formatDist(dist) + ' door';
   ctx.font = Math.max(9, cardW*0.072) + 'px sans-serif';
-  ctx.fillText(formatDist(dist) + ' door', 0, -cardH/2 + imgH + 28);
+  const tw = ctx.measureText(distText).width;
+  roundRect(ctx, -tw/2-8, -cardH/2 + imgH + 24, tw+16, 18, 9);
+  ctx.fillStyle = 'rgba(14,124,102,0.10)';
+  ctx.fill();
+  ctx.fillStyle = '#0E7C66';
+  ctx.fillText(distText, 0, -cardH/2 + imgH + 37);
 
-  // pointer line down
+  // anchor line
   ctx.beginPath();
   ctx.moveTo(0, cardH/2);
-  ctx.lineTo(0, cardH/2 + 14);
-  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineTo(0, cardH/2 + 18);
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.beginPath();
-  ctx.arc(0, cardH/2 + 16, 3, 0, Math.PI*2);
+  ctx.arc(0, cardH/2 + 20, 4, 0, Math.PI*2);
   ctx.fillStyle = '#7CFFCB';
   ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
 
   ctx.restore();
 }
@@ -933,18 +965,21 @@ async function checkUpdate(manual = true) {
 }
 
 function wire() {
-  $('btn-drop').addEventListener('click', async () => {
+  async function goDrop() {
     if (window._requestOrientationPermission) {
       try { await window._requestOrientationPermission(); } catch {}
     }
     retakePhoto();
     showPage('drop');
-    // auto-refresh location at capture time (locked)
     await getApproxLocation(false);
     if (myLat != null && myLng != null) { mapLat = myLat; mapLng = myLng; syncMap(); }
     else { syncMap(); }
-  });
+  }
+  $('btn-drop').addEventListener('click', goDrop);
   $('btn-pins').addEventListener('click', () => showPage('pins'));
+  $('nav-ar').addEventListener('click', () => showPage('ar'));
+  $('nav-drop').addEventListener('click', goDrop);
+  $('nav-pins').addEventListener('click', () => showPage('pins'));
   $('drop-back').addEventListener('click', () => { retakePhoto(); showPage('ar'); });
   $('pins-back').addEventListener('click', () => showPage('ar'));
 
@@ -984,6 +1019,12 @@ function wire() {
 
   // re-render on resize (overlay canvas)
   window.addEventListener('resize', () => renderAr());
+  // animate floating cards
+  function arLoop(){
+    if (!$('page-ar').classList.contains('screen-hidden')) renderAr();
+    requestAnimationFrame(arLoop);
+  }
+  requestAnimationFrame(arLoop);
   // when returning to app
   AG.on('resume', () => { if (!$('page-ar').classList.contains('screen-hidden')) { startArCamera(); renderAr(); } });
   AG.on('pause', () => { /* keep streams? stop to save battery */ stopArCamera(); stopDropCamera(); });

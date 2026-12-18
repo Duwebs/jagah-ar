@@ -14,7 +14,7 @@ Geo-anchored AR photo pins — AntiGem mini app.
 
 ## Project
 - Mini app id: `com.antigem.jagah`
-- Version: `1.0.1`
+- Version: `1.0.2`
 - Entry: `index.html`
 
 ## OTA / Updates

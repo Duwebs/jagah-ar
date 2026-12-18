@@ -83,8 +83,8 @@
       </div>
 
       <div class="ag-card ag-card-outlined drop-card">
-        <div class="ag-card-title" style="font-size:15px">Pin ki jagah (auto)</div>
-        <p class="ag-body-s ag-muted" style="margin:6px 0 10px">Pin aapki current location par hi lagegi — map ko khud move karke kahin aur pin nahi kar sakte (isse fake pin nahi banegi). Location refresh karke apni maujooda jagah use karo.</p>
+        <div class="ag-card-title" style="font-size:15px">Pin ki jagah (auto GPS)</div>
+        <p class="ag-body-s ag-muted" style="margin:6px 0 10px">Pin aapki current GPS location par lagegi. Agar location galat lage to GPS on karo aur "Location refresh karo" dabao (best accuracy aane tak thoda wait karo).</p>
         <div class="map-wrap" id="map-wrap">
           <div class="map-inner map-locked" id="map-inner">
             <img id="map-tile" alt="Map" draggable="false" />
@@ -156,6 +156,21 @@
       </div>
     </div>
   </div>
+
+  <nav class="bottom-nav" id="bottom-nav">
+    <button class="bnav-btn active" id="nav-ar" data-page="ar">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M2 12h3M19 12h3M12 2v3M12 19v3"/></svg>
+      <span>AR Dekho</span>
+    </button>
+    <button class="bnav-btn" id="nav-drop" data-page="drop">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
+      <span>Pin Karo</span>
+    </button>
+    <button class="bnav-btn" id="nav-pins" data-page="pins">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+      <span>Meri Pins</span>
+    </button>
+  </nav>
 
   <canvas id="capture-canvas" style="display:none"></canvas>
   <script type="module" src="app.js"></script>

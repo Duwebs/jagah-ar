@@ -88,7 +88,7 @@ public class MainActivity extends AppCompatActivity {
         s.setUseWideViewPort(true);
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
-        s.setUserAgentString(s.getUserAgentString() + " JagahApp/1.0.1");
+        s.setUserAgentString(s.getUserAgentString() + " JagahApp/1.0.2");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
