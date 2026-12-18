@@ -34,6 +34,18 @@ jobs:
       - name: Install Bubblewrap
         run: npm install -g @bubblewrap/cli
 
+      - name: Configure Bubblewrap
+        run: |
+          mkdir -p "$HOME/.bubblewrap"
+          cat > "$HOME/.bubblewrap/config.json" << JSON
+          {
+            "jdkPath": "$JAVA_HOME",
+            "androidSdkPath": "$ANDROID_HOME"
+          }
+          JSON
+          echo "Config:"
+          cat "$HOME/.bubblewrap/config.json"
+
       - name: Accept Android licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
 
@@ -53,9 +65,9 @@ jobs:
           BUBBLEWRAP_KEYSTORE_PASSWORD: jagah123
           BUBBLEWRAP_KEY_PASSWORD: jagah123
         run: |
-          bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || true
+          printf 'n\nn\nn\nn\n' | bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || true
           echo "=== APK files ==="
-          find . -type f -name "*.apk" || true
+          find . -type f -name "*.apk" -not -path "*/intermediates/*" || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
