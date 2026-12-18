@@ -1,7 +1,8 @@
 const AG = window.AntiGem;
-const APP_VERSION = '1.0.0';
-const UPDATE_URL = 'https://github.com/Duwebs/jagah-ar/releases/latest';
+const APP_VERSION = '1.0.1';
+const APP_VERSION_CODE = 1000001;
 const RELEASES_URL = 'https://github.com/Duwebs/jagah-ar/releases';
+const UPDATE_MANIFEST_URL = 'https://gist.githubusercontent.com/Duwebs/b9f8a40fb364a3d98a509ea89f1bee46/raw/jagah-version.json';
 
 // ---------- state ----------
 let pins = loadPins(); // [{id, lat, lng, note, photoPath, photoUrl, createdAt}]
@@ -759,13 +760,46 @@ async function importPin() {
 }
 
 // ---------- wiring & init ----------
-async function checkUpdate() {
+function parseVersionCode(v) {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string') {
+    const parts = v.trim().split('.');
+    if (parts.every(p => /^\d+$/.test(p))) {
+      return (parseInt(parts[0]||0,10))*1000000 + (parseInt(parts[1]||0,10))*1000 + (parseInt(parts[2]||0,10));
+    }
+  }
+  return 0;
+}
+
+async function checkUpdate(manual = true) {
   try {
-    AG.ui.toast('Update page khol raha hoon...');
-    await AG.device.openUrl(RELEASES_URL);
+    if (manual) AG.ui.toast('Update check ho raha hai...');
+    const r = await fetch(UPDATE_MANIFEST_URL, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const m = await r.json();
+    const remoteCode = typeof m.version_code === 'number' ? m.version_code : parseVersionCode(m.version);
+    const remoteVersion = m.version || String(remoteCode);
+    const url = m.url || RELEASES_URL;
+    if (remoteCode > APP_VERSION_CODE) {
+      const ok = await AG.ui.confirm({
+        title: 'Update available',
+        message: `Naya version v${remoteVersion} mil gaya hai (aapke paas v${APP_VERSION}). Abhi download page kholun?`,
+        ok: 'Update',
+        cancel: 'Baad me'
+      });
+      if (ok) await AG.device.openUrl(url);
+      return { update: true, remoteVersion };
+    } else {
+      if (manual) AG.ui.toast(`Aap latest version par ho (v${APP_VERSION}).`);
+      return { update: false };
+    }
   } catch (e) {
-    console.warn('open update url failed', e);
-    AG.ui.toast('Update page nahi khul paya. GitHub releases check karo.');
+    console.warn('update check failed', e);
+    if (manual) {
+      AG.ui.toast('Auto-check fail hua, releases page khol raha hoon.');
+      try { await AG.device.openUrl(RELEASES_URL); } catch {}
+    }
+    return { error: String(e) };
   }
 }
 
@@ -800,7 +834,7 @@ function wire() {
   });
 
   $('btn-import').addEventListener('click', importPin);
-  $('btn-update').addEventListener('click', checkUpdate);
+  $('btn-update').addEventListener('click', () => checkUpdate(true));
   const vEl = $('app-version'); if (vEl) vEl.textContent = 'v' + APP_VERSION;
 
   $('sheet-close').addEventListener('click', closePinSheet);
@@ -857,6 +891,9 @@ async function init() {
   // start camera for AR
   await startArCamera();
   renderAr();
+
+  // silent OTA check
+  setTimeout(() => { checkUpdate(false).catch(() => {}); }, 1500);
 }
 
 init().catch(e => {
