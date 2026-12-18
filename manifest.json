@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "id": "com.antigem.jagah",
+  "name": "Jagah",
+  "version": "1.0.0",
+  "description": "Geo-anchored AR photo pins — drop a photo at a place, see it floating there in camera.",
+  "entry": "index.html",
+  "icon": "icon.png",
+  "theme_color": "#0E7C66",
+  "permissions": {
+    "camera": true,
+    "network": true,
+    "storage": {
+      "pick": "read"
+    }
+  }
+}

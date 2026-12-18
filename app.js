@@ -1,0 +1,888 @@
+const AG = window.AntiGem;
+const APP_VERSION = '1.0.0';
+const UPDATE_URL = 'https://github.com/Duwebs/jagah-ar/releases/latest';
+const RELEASES_URL = 'https://github.com/Duwebs/jagah-ar/releases';
+
+// ---------- state ----------
+let pins = loadPins(); // [{id, lat, lng, note, photoPath, photoUrl, createdAt}]
+let myLat = null;
+let myLng = null;
+let myLocSource = '';
+let heading = null; // degrees 0-360, 0 = north
+let arStream = null;
+let dropStream = null;
+let capturedPhotoData = null; // dataURL
+let mapZoom = 17;
+let mapLat = 20.5937;  // India center fallback
+let mapLng = 78.9629;
+try {
+  const last = AG.storage.get('lastLoc', null);
+  if (last && typeof last.lat === 'number' && typeof last.lng === 'number') {
+    mapLat = last.lat; mapLng = last.lng; mapZoom = last.zoom || 17;
+  }
+} catch {}
+let mapDragging = false;
+let mapDragStart = null;
+let activePinId = null;
+let orientationHandlerAttached = false;
+
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const cam = $('cam');
+const dropCam = $('drop-cam');
+const overlay = $('ar-overlay');
+const ctx = overlay.getContext('2d');
+const locStatus = $('loc-status');
+const hudHeading = $('hud-heading');
+const hudCount = $('hud-count');
+const arEmpty = $('ar-empty');
+const arEmptyText = $('ar-empty-text');
+const radarPins = $('radar-pins');
+const radarSweep = $('radar-sweep');
+
+function showPage(name) {
+  ['ar', 'drop', 'pins'].forEach(p => {
+    $('page-' + p).classList.toggle('screen-hidden', p !== name);
+  });
+  if (name === 'ar') { startArCamera(); renderAr(); }
+  else { stopArCamera(); }
+  if (name === 'drop') { startDropCamera(); syncMap(); }
+  else { stopDropCamera(); }
+  if (name === 'pins') { renderPinsList(); }
+}
+
+// ---------- storage ----------
+function loadPins() {
+  try { return AG.storage.get('pins', []) || []; } catch { return []; }
+}
+function savePins() {
+  AG.storage.set('pins', pins.map(p => ({
+    id: p.id, lat: p.lat, lng: p.lng, note: p.note || '',
+    photoPath: p.photoPath, createdAt: p.createdAt
+  })));
+}
+
+function uid() {
+  return 'p_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+}
+
+// ---------- location ----------
+async function getApproxLocation(silent) {
+  if (!silent) locStatus.textContent = 'approx location le rahe hain…';
+  // Geolocation is denied by platform; use IP-based fallback.
+  try {
+    const r = await fetch('https://ipwho.is/?fields=success,latitude,longitude,city,region,country,ip');
+    const j = await r.json();
+    if (j && j.success && typeof j.latitude === 'number') {
+      myLat = j.latitude;
+      myLng = j.longitude;
+      myLocSource = 'IP approx';
+      const place = [j.city, j.region].filter(Boolean).join(', ');
+      locStatus.textContent = `${place || 'Approx'} (IP based, ~city level) — drop screen par map se exact set karo`;
+      $('loc-accuracy').textContent = place ? `Approx: ${place}` : 'Approx location';
+      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
+      syncMap();
+      renderAr();
+      return true;
+    }
+  } catch (e) {
+    console.warn('IP location failed', e);
+  }
+  // secondary fallback
+  try {
+    const r = await fetch('https://ipapi.co/json/');
+    const j = await r.json();
+    if (j && typeof j.latitude === 'number') {
+      myLat = j.latitude; myLng = j.longitude; myLocSource = 'IP approx';
+      const place = [j.city, j.region].filter(Boolean).join(', ');
+      locStatus.textContent = `${place || 'Approx'} (IP based)`;
+      $('loc-accuracy').textContent = place ? `Approx: ${place}` : '';
+      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
+      syncMap(); renderAr();
+      return true;
+    }
+  } catch (e) { console.warn('ipapi fallback failed', e); }
+  // fallback to last/manual location so app still works
+  myLat = mapLat;
+  myLng = mapLng;
+  myLocSource = 'manual';
+  locStatus.textContent = 'Approx location nahi mili (network block). Manual location use ho rahi hai — Drop screen me map se set karo.';
+  $('loc-accuracy').textContent = 'Manual/default location';
+  syncMap();
+  renderAr();
+  return false;
+}
+
+// ---------- camera ----------
+async function startArCamera() {
+  if (arStream) return;
+  try {
+    arStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    cam.srcObject = arStream;
+    arEmptyText.textContent = pins.length ? 'Phone ko us direction me ghumao jahan pin hai' : 'Koi pin nahi. "Photo pin karo" se pehla pin banao.';
+  } catch (e) {
+    console.error('AR camera error', e);
+    arEmptyText.textContent = 'Camera permission chahiye. App info me Camera allow karo, phir dobara try karo.';
+    AG.ui.toast('Camera nahi chala: ' + (e.message || e.name));
+  }
+}
+function stopArCamera() {
+  if (arStream) { arStream.getTracks().forEach(t => t.stop()); arStream = null; cam.srcObject = null; }
+}
+async function startDropCamera() {
+  if (dropStream || capturedPhotoData) return;
+  try {
+    dropStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    dropCam.srcObject = dropStream;
+  } catch (e) {
+    console.error('Drop camera error', e);
+    $('drop-preview-hint').textContent = 'Camera permission chahiye (App info me allow karo).';
+  }
+}
+function stopDropCamera() {
+  if (dropStream) { dropStream.getTracks().forEach(t => t.stop()); dropStream = null; dropCam.srcObject = null; }
+}
+
+// ---------- orientation / compass ----------
+function attachOrientation() {
+  if (orientationHandlerAttached) return;
+  orientationHandlerAttached = true;
+  const handler = (e) => {
+    let h = null;
+    if (typeof e.webkitCompassHeading === 'number') {
+      h = e.webkitCompassHeading; // iOS
+    } else if (e.absolute === true || e.type === 'deviceorientationabsolute') {
+      // Android: alpha is degrees around z axis. For absolute, 0 = north.
+      if (typeof e.alpha === 'number') h = (360 - e.alpha) % 360;
+    } else if (typeof e.alpha === 'number') {
+      // non-absolute fallback
+      h = (360 - e.alpha) % 360;
+    }
+    if (h !== null && !Number.isNaN(h)) {
+      // adjust for screen orientation
+      const so = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle : (window.orientation || 0);
+      heading = (h + so + 360) % 360;
+      hudHeading.textContent = Math.round(heading) + '° ' + bearingToCardinal(heading);
+      radarSweep.style.transform = `rotate(${heading}deg)`;
+      renderAr();
+    }
+  };
+  // prefer absolute
+  if ('ondeviceorientationabsolute' in window) {
+    window.addEventListener('deviceorientationabsolute', handler, true);
+  } else {
+    window.addEventListener('deviceorientation', handler, true);
+  }
+  // iOS permission flow (harmless elsewhere)
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    // will be triggered by user gesture
+    window._requestOrientationPermission = async () => {
+      try { const p = await DeviceOrientationEvent.requestPermission(); return p; } catch { return 'denied'; }
+    };
+  }
+}
+
+function bearingToCardinal(deg) {
+  const dirs = ['N','NE','E','SE','S','SW','W','NW'];
+  return dirs[Math.round(deg / 45) % 8];
+}
+
+// ---------- geo math ----------
+function toRad(d) { return d * Math.PI / 180; }
+function toDeg(r) { return r * 180 / Math.PI; }
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const dLat = toRad(lat2-lat1);
+  const dLon = toRad(lon2-lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+function bearingBetween(lat1, lon1, lat2, lon2) {
+  const dLon = toRad(lon2-lon1);
+  const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+  const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) - Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(dLon);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+function angleDiff(a, b) {
+  let d = ((a - b + 540) % 360) - 180;
+  return d;
+}
+function formatDist(m) {
+  if (m < 1000) return Math.round(m) + ' m';
+  return (m/1000).toFixed(m < 10000 ? 2 : 1) + ' km';
+}
+
+// ---------- AR rendering ----------
+let arImages = new Map(); // pinId -> Image
+
+function getPinImage(pin) {
+  if (arImages.has(pin.id)) return arImages.get(pin.id);
+  const img = new Image();
+  img.src = resolvePhotoSrc(pin);
+  arImages.set(pin.id, img);
+  return img;
+}
+
+function resolvePhotoSrc(pin) {
+  if (pin.photoUrl) return pin.photoUrl;
+  if (pin.photoPath) {
+    try { return AG.fs.url(pin.photoPath); } catch {}
+  }
+  return '';
+}
+
+function renderAr() {
+  const w = overlay.clientWidth;
+  const h = overlay.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  const bw = Math.round(w * dpr);
+  const bh = Math.round(h * dpr);
+  if (overlay.width !== bw || overlay.height !== bh) { overlay.width = bw; overlay.height = bh; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  hudCount.textContent = pins.length + (pins.length === 1 ? ' pin' : ' pins');
+  renderRadar();
+
+  if (!pins.length) {
+    arEmpty.style.display = 'flex';
+    arEmptyText.textContent = 'Koi pin nahi. "Photo pin karo" se pehla pin banao.';
+    return;
+  }
+  if (myLat == null || myLng == null) {
+    arEmpty.style.display = 'flex';
+    arEmptyText.textContent = 'Location sync ho rahi hai… phir pins direction me dikhenge.';
+    return;
+  }
+  if (heading == null) {
+    arEmpty.style.display = 'flex';
+    arEmptyText.textContent = 'Compass reading ka wait… phone ko thoda ghumao.';
+    // still show nothing
+  } else {
+    arEmpty.style.display = 'none';
+  }
+
+  const fov = 65; // horizontal field of view degrees (approx phone camera)
+  const visible = [];
+  for (const pin of pins) {
+    const dist = haversine(myLat, myLng, pin.lat, pin.lng);
+    const brng = bearingBetween(myLat, myLng, pin.lat, pin.lng);
+    const diff = angleDiff(brng, heading == null ? 0 : heading);
+    if (Math.abs(diff) <= fov / 2 + 10) {
+      visible.push({ pin, dist, brng, diff });
+    }
+  }
+  visible.sort((a, b) => b.dist - a.dist); // far first
+
+  for (const v of visible) {
+    drawPinCard(v, w, h, fov);
+  }
+
+  if (heading != null && visible.length === 0) {
+    // show nearest pin hint
+    let nearest = null;
+    for (const pin of pins) {
+      const dist = haversine(myLat, myLng, pin.lat, pin.lng);
+      const brng = bearingBetween(myLat, myLng, pin.lat, pin.lng);
+      const diff = angleDiff(brng, heading);
+      if (!nearest || dist < nearest.dist) nearest = { pin, dist, brng, diff };
+    }
+    if (nearest) {
+      const arrow = nearest.diff > 0 ? '→ right' : '← left';
+      const deg = Math.round(Math.abs(nearest.diff));
+      $('ar-hint').textContent = `Nearest pin ${formatDist(nearest.dist)} door, ${deg}° ${arrow} ghumao`;
+    }
+  } else if (visible.length > 0) {
+    $('ar-hint').textContent = `${visible.length} pin is direction me. Tap list se detail dekho.`;
+  }
+}
+
+function drawPinCard(v, w, h, fov) {
+  const { pin, dist, diff } = v;
+  const x = (0.5 + (diff / fov)) * w;
+  // vertical position: slightly above center, closer pins a bit lower
+  const yBase = h * 0.48;
+  const y = yBase - Math.min(dist, 500) / 500 * 30;
+
+  // size by distance
+  const maxW = w * 0.42;
+  const minW = w * 0.22;
+  const t = Math.max(0, Math.min(1, 1 - (dist / 300))); // 0m->1, 300m+->0
+  const cardW = minW + (maxW - minW) * t;
+  const cardH = cardW * 1.18;
+  const imgH = cardH * 0.72;
+  const r = 10;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // shadow
+  ctx.shadowColor = 'rgba(0,0,0,0.35)';
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 6;
+
+  // card bg
+  roundRect(ctx, -cardW/2, -cardH/2, cardW, cardH, r);
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // image
+  const img = getPinImage(pin);
+  const pad = 5;
+  const ix = -cardW/2 + pad;
+  const iy = -cardH/2 + pad;
+  const iw = cardW - pad*2;
+  const ih = imgH - pad;
+  ctx.save();
+  roundRect(ctx, ix, iy, iw, ih, r-4);
+  ctx.clip();
+  if (img.complete && img.naturalWidth) {
+    // cover
+    const scale = Math.max(iw / img.naturalWidth, ih / img.naturalHeight);
+    const sw = img.naturalWidth * scale;
+    const sh = img.naturalHeight * scale;
+    ctx.drawImage(img, ix + (iw-sw)/2, iy + (ih-sh)/2, sw, sh);
+  } else {
+    ctx.fillStyle = '#d7e2dc';
+    ctx.fillRect(ix, iy, iw, ih);
+    ctx.fillStyle = '#6a7';
+    ctx.font = '12px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('photo', 0, iy + ih/2 + 4);
+  }
+  ctx.restore();
+
+  // label
+  ctx.fillStyle = '#18322b';
+  ctx.font = 'bold ' + Math.max(10, cardW*0.085) + 'px sans-serif';
+  ctx.textAlign = 'center';
+  const label = (pin.note && pin.note.trim()) ? pin.note.trim() : 'Pinned photo';
+  ctx.fillText(truncate(label, 18), 0, -cardH/2 + imgH + 14);
+
+  ctx.fillStyle = '#567';
+  ctx.font = Math.max(9, cardW*0.072) + 'px sans-serif';
+  ctx.fillText(formatDist(dist) + ' door', 0, -cardH/2 + imgH + 28);
+
+  // pointer line down
+  ctx.beginPath();
+  ctx.moveTo(0, cardH/2);
+  ctx.lineTo(0, cardH/2 + 14);
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, cardH/2 + 16, 3, 0, Math.PI*2);
+  ctx.fillStyle = '#7CFFCB';
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function roundRect(c, x, y, w, h, r) {
+  r = Math.min(r, w/2, h/2);
+  c.beginPath();
+  c.moveTo(x+r, y);
+  c.arcTo(x+w, y, x+w, y+h, r);
+  c.arcTo(x+w, y+h, x, y+h, r);
+  c.arcTo(x, y+h, x, y, r);
+  c.arcTo(x, y, x+w, y, r);
+  c.closePath();
+}
+function truncate(s, n) { return s.length > n ? s.slice(0, n-1) + '…' : s; }
+
+function renderRadar() {
+  radarPins.innerHTML = '';
+  if (myLat == null || myLng == null) return;
+  const R = 30; // radius px
+  const maxDist = 200; // meters represented by radius
+  for (const pin of pins) {
+    const dist = haversine(myLat, myLng, pin.lat, pin.lng);
+    const brng = bearingBetween(myLat, myLng, pin.lat, pin.lng);
+    // relative to heading? show in north-up frame but rotate sweep shows heading; easier show north-up dots
+    const rel = toRad(brng); // north-up
+    const r = Math.min(1, dist / maxDist) * (R - 6);
+    const cx = 37 + Math.sin(rel) * r;
+    const cy = 37 - Math.cos(rel) * r;
+    const dot = document.createElement('div');
+    dot.className = 'radar-pin-dot';
+    dot.style.left = cx + 'px';
+    dot.style.top = cy + 'px';
+    radarPins.appendChild(dot);
+  }
+}
+
+// ---------- map (simple OSM tile viewer) ----------
+function lon2tile(lon, z) { return (lon + 180) / 360 * Math.pow(2, z); }
+function lat2tile(lat, z) {
+  const rad = toRad(lat);
+  return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * Math.pow(2, z);
+}
+function tile2lon(x, z) { return x / Math.pow(2, z) * 360 - 180; }
+function tile2lat(y, z) {
+  const n = Math.PI - 2 * Math.PI * y / Math.pow(2, z);
+  return toDeg(Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))));
+}
+
+function syncMap() {
+  const img = $('map-tile');
+  const z = mapZoom;
+  const tx = lon2tile(mapLng, z);
+  const ty = lat2tile(mapLat, z);
+  const tileX = Math.floor(tx);
+  const tileY = Math.floor(ty);
+  const fracX = tx - tileX;
+  const fracY = ty - tileY;
+  const max = Math.pow(2, z) - 1;
+  const tX = Math.max(0, Math.min(max, tileX));
+  const tY = Math.max(0, Math.min(max, tileY));
+  const s = ['a','b','c'][Math.abs(tX + tY) % 3];
+  img.onerror = () => {
+    img.onerror = null;
+    img.style.background = '#d7e6d9';
+    img.style.outline = '1px solid #b7cabb';
+    img.alt = 'Map tile load nahi hua (network permission/check karein). Drag karke location set kar sakte ho.';
+  };
+  img.src = `https://${s}.tile.openstreetmap.org/${z}/${tX}/${tY}.png`;
+  const wrap = $('map-inner');
+  const W = wrap.clientWidth || 300;
+  const H = wrap.clientHeight || 220;
+  const left = W/2 - fracX * 256;
+  const top = H/2 - fracY * 256;
+  img.style.left = left + 'px';
+  img.style.top = top + 'px';
+  img.style.transform = 'none';
+  $('map-coords').textContent = `Lat: ${mapLat.toFixed(6)} , Lng: ${mapLng.toFixed(6)}`;
+  // persist last map position
+  try { AG.storage.set('lastLoc', { lat: mapLat, lng: mapLng, zoom: mapZoom }); } catch {}
+}
+
+function shiftMapByPixels(dx, dy) {
+  const z = mapZoom;
+  const worldPx = 256 * Math.pow(2, z);
+  const tx = lon2tile(mapLng, z) - dx / 256;
+  const ty = lat2tile(mapLat, z) - dy / 256;
+  mapLng = tile2lon(tx, z);
+  mapLat = tile2lat(ty, z);
+  // clamp
+  mapLat = Math.max(-85, Math.min(85, mapLat));
+  if (mapLng > 180) mapLng -= 360;
+  if (mapLng < -180) mapLng += 360;
+  syncMap();
+}
+
+function setupMap() {
+  // Map is locked (no manual pan) to prevent fake pin placement.
+  $('map-zoom-in').addEventListener('click', () => { mapZoom = Math.min(19, mapZoom + 1); syncMap(); });
+  $('map-zoom-out').addEventListener('click', () => { mapZoom = Math.max(3, mapZoom - 1); syncMap(); });
+  window.addEventListener('resize', () => { if (!$('page-drop').classList.contains('screen-hidden')) syncMap(); });
+}
+
+// ---------- drop / save ----------
+async function capturePhoto() {
+  const video = dropCam;
+  if (!dropStream || !video.videoWidth) {
+    AG.ui.toast('Camera ready nahi hai.');
+    return;
+  }
+  const canvas = $('capture-canvas');
+  const maxW = 1280;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.min(1, maxW / vw);
+  canvas.width = Math.round(vw * scale);
+  canvas.height = Math.round(vh * scale);
+  const c = canvas.getContext('2d');
+  c.drawImage(video, 0, 0, canvas.width, canvas.height);
+  capturedPhotoData = canvas.toDataURL('image/jpeg', 0.82);
+  $('drop-photo').src = capturedPhotoData;
+  $('drop-preview').classList.add('has-photo');
+  $('btn-retake').style.display = 'inline-flex';
+  $('btn-capture').innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-3px;margin-right:6px"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>Photo lo';
+  // stop drop camera to save battery
+  stopDropCamera();
+  AG.device.haptic('light');
+}
+
+function retakePhoto() {
+  capturedPhotoData = null;
+  $('drop-photo').src = '';
+  $('drop-preview').classList.remove('has-photo');
+  $('btn-retake').style.display = 'none';
+  startDropCamera();
+}
+
+function dataURLToArrayBuffer(dataURL) {
+  const parts = dataURL.split(',');
+  const b64 = parts[1];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+async function savePin() {
+  if (!capturedPhotoData) {
+    AG.ui.toast('Pehle photo lo.');
+    return;
+  }
+  // Pin location is locked to current (auto) location to prevent fake placement.
+  const pinLat = (typeof myLat === 'number') ? myLat : mapLat;
+  const pinLng = (typeof myLng === 'number') ? myLng : mapLng;
+  if (typeof pinLat !== 'number' || typeof pinLng !== 'number') {
+    AG.ui.toast('Location available nahi hai. "Location refresh karo" dabao.');
+    return;
+  }
+  const btn = $('btn-save-pin');
+  btn.disabled = true;
+  btn.textContent = 'Save ho raha hai…';
+  try {
+    await AG.fs.mkdir('data/photos');
+    const id = uid();
+    const photoPath = `data/photos/${id}.jpg`;
+    const buf = dataURLToArrayBuffer(capturedPhotoData);
+    await AG.fs.write(photoPath, buf);
+    const note = $('pin-note').value.trim();
+    const pin = {
+      id,
+      lat: pinLat,
+      lng: pinLng,
+      note,
+      photoPath,
+      createdAt: new Date().toISOString()
+    };
+    pins.unshift(pin);
+    savePins();
+    // warm image cache
+    pin.photoUrl = resolvePhotoSrc(pin);
+    getPinImage(pin);
+
+    AG.device.haptic('success');
+    AG.ui.toast('Pin save ho gayi!');
+    // reset form
+    capturedPhotoData = null;
+    $('drop-photo').src = '';
+    $('drop-preview').classList.remove('has-photo');
+    $('btn-retake').style.display = 'none';
+    $('pin-note').value = '';
+    showPage('ar');
+  } catch (e) {
+    console.error('Save pin error', e);
+    AG.ui.toast('Save nahi hua: ' + (e.message || e));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Pin save karo';
+  }
+}
+
+// ---------- pins list / sheet ----------
+function renderPinsList() {
+  const list = $('pins-list');
+  const empty = $('pins-empty');
+  list.innerHTML = '';
+  if (!pins.length) { empty.style.display = 'block'; return; }
+  empty.style.display = 'none';
+  for (const pin of pins) {
+    const item = document.createElement('div');
+    item.className = 'pin-item';
+
+    const img = document.createElement('img');
+    img.className = 'pin-thumb';
+    img.alt = 'Pin photo';
+    img.src = resolvePhotoSrc(pin);
+    item.appendChild(img);
+
+    const info = document.createElement('div');
+    info.className = 'pin-info';
+    const title = document.createElement('p');
+    title.className = 'pin-title';
+    title.textContent = pin.note && pin.note.trim() ? pin.note.trim() : 'Pinned photo';
+    const meta = document.createElement('p');
+    meta.className = 'pin-meta';
+    const dist = (myLat != null && myLng != null) ? formatDist(haversine(myLat, myLng, pin.lat, pin.lng)) + ' door · ' : '';
+    const date = formatDate(pin.createdAt);
+    meta.textContent = `${dist}${date}\n${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}`;
+    info.appendChild(title);
+    info.appendChild(meta);
+    item.appendChild(info);
+
+    const btn = document.createElement('button');
+    btn.className = 'pin-open';
+    btn.textContent = 'Open';
+    btn.addEventListener('click', () => openPinSheet(pin.id));
+    item.appendChild(btn);
+
+    list.appendChild(item);
+  }
+}
+
+function formatDate(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+  } catch { return ''; }
+}
+
+function openPinSheet(id) {
+  const pin = pins.find(p => p.id === id);
+  if (!pin) return;
+  activePinId = id;
+  $('sheet-img').src = resolvePhotoSrc(pin);
+  $('sheet-title').textContent = pin.note && pin.note.trim() ? pin.note.trim() : 'Pinned photo';
+  const dist = (myLat != null && myLng != null) ? formatDist(haversine(myLat, myLng, pin.lat, pin.lng)) + ' door · ' : '';
+  $('sheet-meta').textContent = `${dist}${formatDate(pin.createdAt)} · ${pin.lat.toFixed(6)}, ${pin.lng.toFixed(6)}`;
+  $('sheet-note').textContent = pin.note && pin.note.trim() ? pin.note : '';
+  $('sheet-note').style.display = (pin.note && pin.note.trim()) ? 'block' : 'none';
+  $('sheet-backdrop').classList.add('show');
+}
+function closePinSheet() {
+  $('sheet-backdrop').classList.remove('show');
+  activePinId = null;
+}
+
+async function deleteActivePin() {
+  const pin = pins.find(p => p.id === activePinId);
+  if (!pin) return;
+  const ok = await AG.ui.confirm({
+    title: 'Pin delete karein?',
+    message: 'Ye photo pin hamesha ke liye hat jayegi.',
+    ok: 'Delete',
+    cancel: 'Cancel',
+    destructive: true
+  });
+  if (!ok) return;
+  pins = pins.filter(p => p.id !== pin.id);
+  savePins();
+  // try to delete photo file
+  try { if (pin.photoPath) await AG.fs.delete(pin.photoPath); } catch (e) { console.warn('delete photo failed', e); }
+  closePinSheet();
+  renderPinsList();
+  renderAr();
+  AG.ui.toast('Pin delete ho gayi.');
+}
+
+async function exportPin(pin) {
+  try {
+    // read photo as base64
+    let photoData = null;
+    if (pin.photoPath) {
+      try { photoData = await AG.fs.read(pin.photoPath, { encoding: 'base64' }); } catch (e) { console.warn('read photo for export failed', e); }
+    }
+    const payload = {
+      type: 'jagah-pin',
+      version: 1,
+      pin: {
+        id: pin.id,
+        lat: pin.lat,
+        lng: pin.lng,
+        note: pin.note || '',
+        createdAt: pin.createdAt,
+        photoBase64: photoData,
+        photoMime: 'image/jpeg'
+      }
+    };
+    await AG.fs.mkdir('data/exports');
+    const safeName = 'jagah-pin-' + (pin.id || Date.now()) + '.json';
+    const exportPath = 'data/exports/' + safeName;
+    await AG.fs.write(exportPath, JSON.stringify(payload));
+    // share as file
+    try {
+      await AG.intent.send({
+        action: 'share',
+        path: exportPath,
+        type: 'application/json',
+        title: 'Jagah pin',
+        text: 'Jagah AR pin: ' + (pin.note || 'Pinned photo')
+      });
+      AG.ui.toast('Export ready. Share sheet khul gaya.');
+    } catch (e) {
+      // fallback: just inform
+      console.warn('intent share failed', e);
+      AG.ui.toast('Pin export ho gayi: ' + exportPath);
+    }
+  } catch (e) {
+    console.error('Export failed', e);
+    AG.ui.toast('Export nahi hua: ' + (e.message || e));
+  }
+}
+
+async function importPin() {
+  try {
+    const picked = await AG.fs.pick({ accept: ['application/json', '.json', 'text/*'], multiple: false });
+    if (!picked || !picked.length) return;
+    const file = picked[0];
+    const text = await AG.fs.read(file.path, { encoding: 'utf8' });
+    const payload = JSON.parse(text);
+    if (!payload || payload.type !== 'jagah-pin' || !payload.pin) {
+      AG.ui.toast('Ye Jagah pin file nahi hai.');
+      return;
+    }
+    const p = payload.pin;
+    if (typeof p.lat !== 'number' || typeof p.lng !== 'number') {
+      AG.ui.toast('Pin file me location missing hai.');
+      return;
+    }
+    const id = uid();
+    let photoPath = null;
+    if (p.photoBase64) {
+      await AG.fs.mkdir('data/photos');
+      photoPath = `data/photos/${id}.jpg`;
+      // decode base64 to bytes
+      const bin = atob(p.photoBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      await AG.fs.write(photoPath, bytes.buffer);
+    }
+    const pin = {
+      id,
+      lat: p.lat,
+      lng: p.lng,
+      note: (p.note || '').toString().slice(0, 120),
+      photoPath,
+      createdAt: p.createdAt || new Date().toISOString()
+    };
+    pins.unshift(pin);
+    savePins();
+    renderPinsList();
+    renderAr();
+    AG.ui.toast('Pin import ho gayi!');
+  } catch (e) {
+    console.error('Import failed', e);
+    AG.ui.toast('Import nahi hua: ' + (e.message || e));
+  }
+}
+
+// ---------- wiring & init ----------
+async function checkUpdate() {
+  try {
+    AG.ui.toast('Update page khol raha hoon...');
+    await AG.device.openUrl(RELEASES_URL);
+  } catch (e) {
+    console.warn('open update url failed', e);
+    AG.ui.toast('Update page nahi khul paya. GitHub releases check karo.');
+  }
+}
+
+function wire() {
+  $('btn-drop').addEventListener('click', async () => {
+    if (window._requestOrientationPermission) {
+      try { await window._requestOrientationPermission(); } catch {}
+    }
+    retakePhoto();
+    showPage('drop');
+    // auto-refresh location at capture time (locked)
+    await getApproxLocation(false);
+    if (myLat != null && myLng != null) { mapLat = myLat; mapLng = myLng; syncMap(); }
+    else { syncMap(); }
+  });
+  $('btn-pins').addEventListener('click', () => showPage('pins'));
+  $('drop-back').addEventListener('click', () => { retakePhoto(); showPage('ar'); });
+  $('pins-back').addEventListener('click', () => showPage('ar'));
+
+  $('btn-capture').addEventListener('click', capturePhoto);
+  $('btn-retake').addEventListener('click', retakePhoto);
+  $('btn-save-pin').addEventListener('click', savePin);
+
+  $('btn-refresh-loc').addEventListener('click', async () => {
+    AG.device.haptic('selection');
+    await getApproxLocation(false);
+    AG.ui.toast('Location update ho gayi.');
+  });
+  $('btn-use-ip').addEventListener('click', async () => {
+    await getApproxLocation(false);
+    if (myLat != null && myLng != null) { mapLat = myLat; mapLng = myLng; syncMap(); AG.ui.toast('Location refresh ho gayi.'); }
+  });
+
+  $('btn-import').addEventListener('click', importPin);
+  $('btn-update').addEventListener('click', checkUpdate);
+  const vEl = $('app-version'); if (vEl) vEl.textContent = 'v' + APP_VERSION;
+
+  $('sheet-close').addEventListener('click', closePinSheet);
+  $('sheet-backdrop').addEventListener('click', (e) => { if (e.target === $('sheet-backdrop')) closePinSheet(); });
+  $('sheet-delete').addEventListener('click', deleteActivePin);
+  $('sheet-export').addEventListener('click', () => {
+    const pin = pins.find(p => p.id === activePinId);
+    if (pin) exportPin(pin);
+  });
+
+  // back handling
+  AG.onBack(() => {
+    if ($('sheet-backdrop').classList.contains('show')) { closePinSheet(); return true; }
+    if (!$('page-pins').classList.contains('screen-hidden')) { showPage('ar'); return true; }
+    if (!$('page-drop').classList.contains('screen-hidden')) { retakePhoto(); showPage('ar'); return true; }
+    return false; // let system handle (exit / background)
+  });
+
+  // re-render on resize (overlay canvas)
+  window.addEventListener('resize', () => renderAr());
+  // when returning to app
+  AG.on('resume', () => { if (!$('page-ar').classList.contains('screen-hidden')) { startArCamera(); renderAr(); } });
+  AG.on('pause', () => { /* keep streams? stop to save battery */ stopArCamera(); stopDropCamera(); });
+}
+
+async function ensurePermissions() {
+  try {
+    const net = AntiGem.permissions.query('network');
+    if (net !== 'granted' && net !== 'undeclared') {
+      await AntiGem.permissions.request('network');
+    }
+  } catch (e) { console.warn('permission request failed', e); }
+}
+
+async function init() {
+  wire();
+  setupMap();
+  attachOrientation();
+  renderAr();
+
+  await ensurePermissions();
+
+  // load photo URLs for existing pins
+  for (const pin of pins) {
+    pin.photoUrl = resolvePhotoSrc(pin);
+  }
+
+  // location
+  await getApproxLocation(true);
+  // default map to location
+  if (myLat != null && myLng != null) { mapLat = myLat; mapLng = myLng; syncMap(); }
+  else { syncMap(); }
+
+  // start camera for AR
+  await startArCamera();
+  renderAr();
+}
+
+init().catch(e => {
+  console.error('Init error', e);
+  AG.ui.toast('App start error: ' + (e.message || e));
+});
+
+// debug hook
+window.__jagah = {
+  getPins: () => pins,
+  getState: () => ({ myLat, myLng, heading, mapLat, mapLng, pins: pins.length }),
+  saveTestPin: async (lat, lng, note) => {
+    mapLat = lat; mapLng = lng;
+    // create a test photo
+    const c = document.getElementById('capture-canvas');
+    c.width = 400; c.height = 500;
+    const g = c.getContext('2d');
+    const grad = g.createLinearGradient(0,0,0,500);
+    grad.addColorStop(0,'#2d8a6e'); grad.addColorStop(1,'#163a30');
+    g.fillStyle = grad; g.fillRect(0,0,400,500);
+    g.fillStyle = 'rgba(255,255,255,0.9)';
+    g.font = 'bold 28px sans-serif'; g.fillText('Jagah Pin', 120, 220);
+    g.font = '16px sans-serif'; g.fillText(note || 'Test pin', 140, 260);
+    g.fillStyle = 'rgba(255,255,255,0.6)';
+    g.font = '13px sans-serif'; g.fillText(lat.toFixed(5)+', '+lng.toFixed(5), 110, 300);
+    capturedPhotoData = c.toDataURL('image/jpeg', 0.85);
+    await savePin();
+  }
+};

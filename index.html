@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Jagah</title>
+  <link rel="stylesheet" href="/_antigem/ui.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="ag-page" id="page-ar">
+    <header class="ag-appbar">
+      <h1 class="ag-appbar-title">Jagah</h1>
+      <div class="ag-appbar-actions">
+        <button class="ag-btn ag-btn-icon" id="btn-pins" aria-label="My pins" title="My pins">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="ar-main">
+      <div class="ar-stage" id="ar-stage">
+        <video id="cam" autoplay playsinline muted></video>
+        <canvas id="ar-overlay"></canvas>
+        <div class="ar-empty" id="ar-empty">
+          <div class="ar-empty-icon">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+          </div>
+          <p id="ar-empty-text">Camera on karo — pins aas-paas hawa me dikhenge</p>
+        </div>
+        <div class="ar-hud">
+          <div class="hud-pill" id="hud-heading">--°</div>
+          <div class="hud-pill" id="hud-count">0 pins</div>
+        </div>
+        <div class="ar-radar" id="ar-radar" aria-label="Radar">
+          <div class="radar-ring"></div>
+          <div class="radar-sweep" id="radar-sweep"></div>
+          <div class="radar-dot radar-me"></div>
+          <div id="radar-pins"></div>
+          <div class="radar-n">N</div>
+        </div>
+        <div class="ar-hint" id="ar-hint">Phone ko us direction me ghumao jahan pin hai</div>
+      </div>
+
+      <div class="ar-actions">
+        <button class="ag-btn ag-btn-tonal" id="btn-refresh-loc">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-3px;margin-right:6px"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+          Location sync
+        </button>
+        <button class="ag-btn drop-btn" id="btn-drop">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-3px;margin-right:6px"><path d="M12 5v14M5 12h14"/></svg>
+          Photo pin karo
+        </button>
+      </div>
+      <p class="ar-note">Location: <span id="loc-status">pata laga rahe hain…</span></p>
+      <p class="ar-note" style="margin-top:4px">Version: <span id="app-version"></span> · <button id="btn-update" class="link-btn" type="button">Update check</button></p>
+    </main>
+  </div>
+
+  <!-- DROP / PLACE PIN SCREEN -->
+  <div class="ag-page screen-hidden" id="page-drop">
+    <header class="ag-appbar">
+      <button class="ag-btn ag-btn-icon" id="drop-back" aria-label="Back">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <h1 class="ag-appbar-title">Photo pin karo</h1>
+    </header>
+    <main class="ag-content drop-content">
+      <div class="drop-preview" id="drop-preview">
+        <video id="drop-cam" autoplay playsinline muted></video>
+        <img id="drop-photo" alt="Captured photo" />
+        <div class="drop-preview-hint" id="drop-preview-hint">Photo lene ke liye neeche button dabao</div>
+      </div>
+      <div class="drop-cam-actions">
+        <button class="ag-btn ag-btn-tonal" id="btn-capture">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-3px;margin-right:6px"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>
+          Photo lo
+        </button>
+        <button class="ag-btn ag-btn-text" id="btn-retake" style="display:none">Dobara lo</button>
+      </div>
+
+      <div class="ag-card ag-card-outlined drop-card">
+        <div class="ag-card-title" style="font-size:15px">Pin ki jagah (auto)</div>
+        <p class="ag-body-s ag-muted" style="margin:6px 0 10px">Pin aapki current location par hi lagegi — map ko khud move karke kahin aur pin nahi kar sakte (isse fake pin nahi banegi). Location refresh karke apni maujooda jagah use karo.</p>
+        <div class="map-wrap" id="map-wrap">
+          <div class="map-inner map-locked" id="map-inner">
+            <img id="map-tile" alt="Map" draggable="false" />
+            <div class="map-center-pin" id="map-center-pin">
+              <svg width="28" height="36" viewBox="0 0 24 32" fill="#0E7C66" stroke="#fff" stroke-width="1.5"><path d="M12 2C7.6 2 4 5.6 4 10c0 6 8 14 8 14s8-8 8-14c0-4.4-3.6-8-8-8Z"/><circle cx="12" cy="10" r="3.5" fill="#fff"/></svg>
+            </div>
+            <div class="map-lock-badge">Location locked</div>
+          </div>
+          <div class="map-controls">
+            <button class="map-ctrl" id="map-zoom-in" aria-label="Zoom in">+</button>
+            <button class="map-ctrl" id="map-zoom-out" aria-label="Zoom out">−</button>
+          </div>
+        </div>
+        <p class="ag-caption ag-muted" id="map-coords" style="margin-top:8px">Lat: -- , Lng: --</p>
+        <div class="ag-row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="ag-btn ag-btn-tonal ag-btn-sm" id="btn-use-ip">Location refresh karo</button>
+          <span class="ag-caption ag-muted" id="loc-accuracy"></span>
+        </div>
+      </div>
+
+      <label class="ag-field" style="margin-top:14px">
+        <span class="ag-label">Note (optional)</span>
+        <input class="ag-input" id="pin-note" type="text" placeholder="Yahan kya khaas hai?" maxlength="120" />
+      </label>
+
+      <div class="ag-row" style="margin-top:16px;gap:10px">
+        <button class="ag-btn" id="btn-save-pin" style="flex:1">Pin save karo</button>
+      </div>
+      <p class="ag-caption ag-muted" style="margin-top:10px">Pin aapke phone par private save hogi. "My pins" se export/share kar sakte ho (sirf jisko bhejo wahi dekhe).</p>
+    </main>
+  </div>
+
+  <!-- PINS LIST SCREEN -->
+  <div class="ag-page screen-hidden" id="page-pins">
+    <header class="ag-appbar">
+      <button class="ag-btn ag-btn-icon" id="pins-back" aria-label="Back">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <h1 class="ag-appbar-title">My pins</h1>
+      <div class="ag-appbar-actions">
+        <button class="ag-btn ag-btn-icon" id="btn-import" aria-label="Import pin" title="Import pin">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M4 17v2h16v-2"/></svg>
+        </button>
+      </div>
+    </header>
+    <main class="ag-content">
+      <p class="ag-body-s ag-muted" style="margin:4px 0 14px">Private pins. Kisi specific ko deni ho to export karo — jo import karega usi ko dikhegi.</p>
+      <div id="pins-list" class="pins-list"></div>
+      <div id="pins-empty" class="pins-empty">
+        <p class="ag-muted">Abhi koi pin nahi. Camera se ek photo pin karo.</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- PIN DETAIL SHEET -->
+  <div class="sheet-backdrop" id="sheet-backdrop">
+    <div class="sheet" id="pin-sheet">
+      <div class="sheet-handle"></div>
+      <img id="sheet-img" class="sheet-img" alt="Pin photo" />
+      <div class="sheet-body">
+        <div class="sheet-title" id="sheet-title">Pin</div>
+        <div class="ag-caption ag-muted" id="sheet-meta"></div>
+        <p class="ag-body-s" id="sheet-note" style="margin-top:8px"></p>
+        <div class="ag-row" style="margin-top:14px;gap:8px;flex-wrap:wrap">
+          <button class="ag-btn ag-btn-tonal ag-btn-sm" id="sheet-export">Export/share</button>
+          <button class="ag-btn ag-btn-text ag-btn-sm" id="sheet-delete" style="color:var(--ag-danger,#c62828)">Delete</button>
+          <button class="ag-btn ag-btn-text ag-btn-sm" id="sheet-close" style="margin-left:auto">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <canvas id="capture-canvas" style="display:none"></canvas>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
