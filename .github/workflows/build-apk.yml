@@ -1,0 +1,79 @@
+name: Build Android APK (TWA)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'manifest.webmanifest'
+      - 'twa-manifest.json'
+      - '.github/workflows/build-apk.yml'
+      - 'icon.png'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Bubblewrap
+        run: npm install -g @bubblewrap/cli
+
+      - name: Create signing keystore (if missing)
+        run: |
+          if [ ! -f android.keystore ]; then
+            keytool -genkeypair -v \
+              -alias jagah \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass jagah123 -keypass jagah123 \
+              -keystore android.keystore \
+              -dname "CN=Jagah, OU=App, O=Duwebs, L=India, S=HR, C=IN"
+          fi
+
+      - name: Init / Update TWA project
+        run: |
+          # Bubblewrap expects JDK + Android SDK; generate/update android project from twa-manifest.json
+          bubblewrap update --manifest ./twa-manifest.json --skipVersionUpgrade || bubblewrap init --manifest ./twa-manifest.json --directory ./twa-build || true
+
+      - name: Build APK
+        env:
+          BUBBLEWRAP_KEYSTORE_PASSWORD: jagah123
+          BUBBLEWRAP_KEY_PASSWORD: jagah123
+        run: |
+          yes "" | bubblewrap build --skipPwaValidation --manifest ./twa-manifest.json || true
+          echo "=== APK files ==="
+          find . -type f -name "*.apk" || true
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jagah-APK
+          path: |
+            *.apk
+            **/*.apk
+          if-no-files-found: warn
+
+      - name: Attach APK to latest release (if release exists)
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            *.apk
+            **/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,47 @@
+{
+  "packageId": "com.duwebs.jagah",
+  "host": "duwebs.github.io",
+  "name": "Jagah",
+  "launcherName": "Jagah",
+  "display": "standalone",
+  "themeColor": "#0E7C66",
+  "themeColorDark": "#0E7C66",
+  "navigationColor": "#0E7C66",
+  "navigationColorDark": "#0E7C66",
+  "navigationDividerColor": "#0E7C66",
+  "navigationDividerColorDark": "#0E7C66",
+  "backgroundColor": "#0E7C66",
+  "enableNotifications": false,
+  "startUrl": "/jagah-ar/",
+  "iconUrl": "https://duwebs.github.io/jagah-ar/icon.png",
+  "maskableIconUrl": "https://duwebs.github.io/jagah-ar/icon.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "jagah"
+  },
+  "appVersionName": "1.0.1",
+  "appVersionCode": 2,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://duwebs.github.io/jagah-ar/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": {
+      "enabled": true
+    }
+  },
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://duwebs.github.io/jagah-ar/",
+  "minSdkVersion": 21,
+  "orientation": "portrait",
+  "fingerprints": [],
+  "additionalTrustedOrigins": [],
+  "retainedBundles": [],
+  "appVersion": "1.0.1"
+}
