@@ -1,4 +1,91 @@
-const AG = window.AntiGem;
+const AG = window.AntiGem || (() => {
+  // Browser/PWA shim so the same app works outside AntiGem.
+  const mem = { pins: null };
+  const store = {
+    get(k, fb=null){ try{ const v = localStorage.getItem('jagah:'+k); return v?JSON.parse(v):fb; }catch{return fb;} },
+    set(k,v){ try{ localStorage.setItem('jagah:'+k, JSON.stringify(v)); }catch(e){ console.warn('store set fail',e);} },
+    remove(k){ localStorage.removeItem('jagah:'+k); },
+    keys(){ return Object.keys(localStorage).filter(k=>k.startsWith('jagah:')).map(k=>k.slice(6)); },
+    clear(){ for(const k of Object.keys(localStorage)){ if(k.startsWith('jagah:')) localStorage.removeItem(k);} }
+  };
+  // simple file store using IndexedDB for blobs
+  const dbp = (() => new Promise((res, rej) => {
+    const req = indexedDB.open('jagah-files', 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('files'); };
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  }))();
+  async function idbGet(key){ const db=await dbp; return new Promise((res,rej)=>{ const tx=db.transaction('files','readonly'); const r=tx.objectStore('files').get(key); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+  async function idbPut(key,val){ const db=await dbp; return new Promise((res,rej)=>{ const tx=db.transaction('files','readwrite'); tx.objectStore('files').put(val,key); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+  async function idbDel(key){ const db=await dbp; return new Promise((res,rej)=>{ const tx=db.transaction('files','readwrite'); tx.objectStore('files').delete(key); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+  const urlCache = new Map();
+  function toast(msg){ let t=document.getElementById('__toast'); if(!t){t=document.createElement('div'); t.id='__toast'; t.style.cssText='position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 14px;border-radius:12px;font:13px sans-serif;z-index:9999;max-width:80vw;text-align:center;opacity:0;transition:opacity .2s'; document.body.appendChild(t);} t.textContent=msg; t.style.opacity='1'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.opacity='0',2200); }
+  return {
+    storage: store,
+    fs: {
+      async mkdir(){},
+      async write(path, data){
+        const blob = (data instanceof Blob) ? data : new Blob([data], {type:'application/octet-stream'});
+        await idbPut(path, blob);
+        if(urlCache.has(path)){ URL.revokeObjectURL(urlCache.get(path)); urlCache.delete(path); }
+      },
+      async read(path, opts={}){
+        const blob = await idbGet(path);
+        if(!blob) throw new Error('Not found: '+path);
+        if(opts.encoding === 'base64'){
+          const buf = await blob.arrayBuffer();
+          let bin=''; const bytes=new Uint8Array(buf); for(let i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]); return btoa(bin);
+        }
+        return await blob.text();
+      },
+      async delete(path){ await idbDel(path); if(urlCache.has(path)){ URL.revokeObjectURL(urlCache.get(path)); urlCache.delete(path);} },
+      url(path){
+        // async in reality but our code calls it sync; return cached blob url if any, else placeholder and resolve async
+        if(urlCache.has(path)) return urlCache.get(path);
+        const placeholder = '';
+        // kick off async load
+        idbGet(path).then(blob=>{ if(blob){ const u=URL.createObjectURL(blob); urlCache.set(path,u); // update imgs
+          document.querySelectorAll('img').forEach(img=>{ if(img.dataset.path===path) img.src=u; });
+        }}).catch(()=>{});
+        return placeholder;
+      },
+      async pick({accept,multiple}={}){ return new Promise((resolve)=>{ const inp=document.createElement('input'); inp.type='file'; if(accept) inp.accept = (Array.isArray(accept)?accept.join(','):accept); inp.multiple=!!multiple; inp.onchange=async()=>{ const files=[]; for(const f of (inp.files||[])){ const path='data/imports/'+f.name; await idbPut(path,f); files.push({name:f.name,path,size:f.size,type:f.type}); } resolve(files); }; inp.click(); }); },
+      _idbGet: idbGet, _urlCache: urlCache
+    },
+    ui: {
+      toast,
+      async confirm({title,message,ok,cancel}){ return window.confirm((title?title+'\n\n':'')+(message||'')); },
+      async alert({title,message}){ window.alert((title?title+'\n\n':'')+(message||'')); }
+    },
+    device: {
+      async haptic(kind){ if(navigator.vibrate){ const ms = kind==='heavy'?30: kind==='success'?20:10; navigator.vibrate(ms); } },
+      async share(data){ if(navigator.share){ try{ await navigator.share(data); }catch{} } else { await this.copy(data.url||data.text||''); toast('Link copied'); } },
+      async copy(text){ try{ await navigator.clipboard.writeText(text); toast('Copied'); }catch{ } },
+      async openUrl(url){ window.open(url, '_blank'); }
+    },
+    permissions: { async request(){ return 'granted'; }, query(){ return 'granted'; }, all(){ return {}; } },
+    intent: { async send({path, title, text, type}={}) {
+      // try web share with file
+      try {
+        const blob = await idbGet(path);
+        if(blob && navigator.canShare){
+          const file = new File([blob], (path||'pin.json').split('/').pop(), {type: type||'application/json'});
+          if(navigator.canShare({files:[file]})) { await navigator.share({files:[file], title, text}); return; }
+        }
+      } catch(e) { console.warn('share failed', e); }
+      // fallback download
+      try {
+        const blob = await idbGet(path);
+        if(blob){ const u=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=u; a.download=(path||'pin.json').split('/').pop(); a.click(); setTimeout(()=>URL.revokeObjectURL(u),1000); return; }
+      } catch(e){}
+      toast('Share not supported');
+    }},
+    on(){},
+    off(){},
+    onBack(fn){ window.addEventListener('popstate', ()=>{ try{ fn(); }catch{} }); return ()=>{}; },
+    reload(){ location.reload(); }
+  };
+})();
 const APP_VERSION = '1.0.1';
 const APP_VERSION_CODE = 1000001;
 const RELEASES_URL = 'https://github.com/Duwebs/jagah-ar/releases';
@@ -68,28 +155,55 @@ function uid() {
 }
 
 // ---------- location ----------
+function getBrowserLocation(timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    if (!('geolocation' in navigator)) return resolve(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        source: 'GPS'
+      }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 5000 }
+    );
+  });
+}
+
 async function getApproxLocation(silent) {
-  if (!silent) locStatus.textContent = 'approx location le rahe hain…';
-  // Geolocation is denied by platform; use IP-based fallback.
+  if (!silent) locStatus.textContent = 'location le rahe hain…';
+
+  // 1) Real GPS first (works in browser/PWA)
+  try {
+    const gps = await getBrowserLocation(9000);
+    if (gps && typeof gps.lat === 'number') {
+      myLat = gps.lat; myLng = gps.lng; myLocSource = 'GPS';
+      const acc = gps.accuracy ? `±${Math.round(gps.accuracy)}m` : '';
+      locStatus.textContent = `GPS location ${acc}`.trim();
+      $('loc-accuracy').textContent = `GPS ${acc}`.trim();
+      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
+      mapLat = myLat; mapLng = myLng;
+      syncMap(); renderAr();
+      return true;
+    }
+  } catch (e) { console.warn('GPS failed', e); }
+
+  // 2) IP-based fallback
   try {
     const r = await fetch('https://ipwho.is/?fields=success,latitude,longitude,city,region,country,ip');
     const j = await r.json();
     if (j && j.success && typeof j.latitude === 'number') {
-      myLat = j.latitude;
-      myLng = j.longitude;
-      myLocSource = 'IP approx';
+      myLat = j.latitude; myLng = j.longitude; myLocSource = 'IP approx';
       const place = [j.city, j.region].filter(Boolean).join(', ');
-      locStatus.textContent = `${place || 'Approx'} (IP based, ~city level) — drop screen par map se exact set karo`;
+      locStatus.textContent = `${place || 'Approx'} (IP based, approx)`;
       $('loc-accuracy').textContent = place ? `Approx: ${place}` : 'Approx location';
-      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
-      syncMap();
-      renderAr();
+      mapLat = myLat; mapLng = myLng;
+      syncMap(); renderAr();
       return true;
     }
-  } catch (e) {
-    console.warn('IP location failed', e);
-  }
-  // secondary fallback
+  } catch (e) { console.warn('IP location failed', e); }
+
   try {
     const r = await fetch('https://ipapi.co/json/');
     const j = await r.json();
@@ -98,19 +212,17 @@ async function getApproxLocation(silent) {
       const place = [j.city, j.region].filter(Boolean).join(', ');
       locStatus.textContent = `${place || 'Approx'} (IP based)`;
       $('loc-accuracy').textContent = place ? `Approx: ${place}` : '';
-      if (mapLat === 20.5937 && mapLng === 78.9629) { mapLat = myLat; mapLng = myLng; }
+      mapLat = myLat; mapLng = myLng;
       syncMap(); renderAr();
       return true;
     }
   } catch (e) { console.warn('ipapi fallback failed', e); }
-  // fallback to last/manual location so app still works
-  myLat = mapLat;
-  myLng = mapLng;
-  myLocSource = 'manual';
-  locStatus.textContent = 'Approx location nahi mili (network block). Manual location use ho rahi hai — Drop screen me map se set karo.';
+
+  // fallback to last/manual location
+  myLat = mapLat; myLng = mapLng; myLocSource = 'manual';
+  locStatus.textContent = 'Location nahi mili. Location permission allow karo ya refresh karo.';
   $('loc-accuracy').textContent = 'Manual/default location';
-  syncMap();
-  renderAr();
+  syncMap(); renderAr();
   return false;
 }
 
@@ -227,7 +339,23 @@ function getPinImage(pin) {
 function resolvePhotoSrc(pin) {
   if (pin.photoUrl) return pin.photoUrl;
   if (pin.photoPath) {
-    try { return AG.fs.url(pin.photoPath); } catch {}
+    try {
+      const u = AG.fs.url(pin.photoPath);
+      if (u) return u;
+      // browser shim async case: load blob url and cache it
+      if (AG.fs._idbGet) {
+        AG.fs._idbGet(pin.photoPath).then(blob => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          pin.photoUrl = url;
+          if (AG.fs._urlCache) AG.fs._urlCache.set(pin.photoPath, url);
+          // refresh images that reference this path
+          document.querySelectorAll(`img[data-pin="${pin.id}"]`).forEach(img => img.src = url);
+          renderAr();
+        }).catch(()=>{});
+      }
+      return '';
+    } catch {}
   }
   return '';
 }
@@ -595,6 +723,7 @@ function renderPinsList() {
     const img = document.createElement('img');
     img.className = 'pin-thumb';
     img.alt = 'Pin photo';
+    img.dataset.pin = pin.id;
     img.src = resolvePhotoSrc(pin);
     item.appendChild(img);
 
@@ -634,7 +763,7 @@ function openPinSheet(id) {
   const pin = pins.find(p => p.id === id);
   if (!pin) return;
   activePinId = id;
-  $('sheet-img').src = resolvePhotoSrc(pin);
+  const simg = $('sheet-img'); simg.dataset.pin = pin.id; simg.src = resolvePhotoSrc(pin);
   $('sheet-title').textContent = pin.note && pin.note.trim() ? pin.note.trim() : 'Pinned photo';
   const dist = (myLat != null && myLng != null) ? formatDist(haversine(myLat, myLng, pin.lat, pin.lng)) + ' door · ' : '';
   $('sheet-meta').textContent = `${dist}${formatDate(pin.createdAt)} · ${pin.lat.toFixed(6)}, ${pin.lng.toFixed(6)}`;
@@ -891,6 +1020,11 @@ async function init() {
   // start camera for AR
   await startArCamera();
   renderAr();
+
+  // PWA service worker (browser)
+  if ('serviceWorker' in navigator && !window.AntiGem) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 
   // silent OTA check
   setTimeout(() => { checkUpdate(false).catch(() => {}); }, 1500);
